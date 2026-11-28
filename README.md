@@ -1,0 +1,42 @@
+# CoreKV
+
+基于 LSM-Tree 的键值存储引擎，C++17 实现，对标 LevelDB 的核心架构。这是一个教学向项目，用于理解一个 KV 数据库在 SQL 之下是如何存储、持久化与恢复的。
+
+## 模块结构
+
+| 模块 | 作用 |
+|------|------|
+| Arena | 内存池分配器（bump allocation + 对齐 + 大块 fallback） |
+| SkipList | 跳表，MemTable 的底层有序结构 |
+| MemTable | 内存表，封装 SkipList，InternalKey 编码实现 key 覆盖 |
+| WAL | 预写日志（Write-Ahead Log），CRC32 校验，崩溃恢复 |
+| SSTable | 磁盘有序表，前缀压缩 + 重启点 + varint 编码 |
+| BloomFilter | 布隆过滤器，加速 key 是否存在的判定 |
+| CountMinSketch | Count-Min Sketch，频率统计（教学扩展） |
+| Manifest | 元数据清单，记录 SSTable 文件结构，追加写 + 回放 |
+| Compaction | 多路归并合并，同 key 去重（层级小者胜出） |
+| Engine | 对外接口层，串起全部模块，提供 Put / Get / Delete |
+
+## 核心设计
+
+- **写入流程**：`Put` → 先写 WAL → 写 MemTable → 内存超阈值 flush 成 L0 的 SSTable → L0 文件数达阈值触发 Compaction 合并到 L1
+- **读取流程**：`Get` → 先查 MemTable → 按 L0 → L1 顺序查 SSTable，命中即停
+- **删除**：写 tombstone（墓碑），物理删除推迟到 Compaction
+- **崩溃恢复**：启动时重放 WAL 恢复未刷盘的数据，Manifest 自动 Recover SSTable 结构
+
+## 构建与测试
+
+依赖：CMake ≥ 3.16，支持 C++17 的编译器（本项目在 MinGW/MSYS2 下开发）。
+
+```bash
+mkdir build && cd build
+cmake .. -G "MinGW Makefiles"
+mingw32-make corekv_test
+./corekv_test.exe
+```
+
+在 Linux/macOS 下可改用 `make`。
+
+## 测试
+
+42 个单元测试，覆盖所有模块，不依赖 gtest，使用极简自研测试框架（`tests/test_framework.h`）。
