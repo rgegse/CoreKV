@@ -61,7 +61,7 @@ class WAL {
   static uint32_t Crc32(const char* data, size_t n);
 
   // 批次大小阈值：攒满这么多个操作就自动落盘
-  static const size_t kBatchSize = 1000;
+  static const size_t kBatchSize = 100000;
 };
 
 }  // namespace corekv

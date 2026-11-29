@@ -78,6 +78,7 @@ int main(int argc, char** argv) {
     for (long long i = 0; i < n; ++i) {
       e.Put(make_key(i), make_value(i));
     }
+    e.Flush();  // 强制把攒批的数据落盘，计入写成本（真实吞吐）
     auto end = Clock::now();
     double ms = ElapsedMs(start, end);
     std::printf("[顺序写] %lld 条，耗时 %.1f ms，吞吐 %.0f ops/s\n", n, ms,
@@ -96,6 +97,7 @@ int main(int argc, char** argv) {
     for (long long i : order) {
       e.Put(make_key(i), make_value(i));
     }
+    e.Flush();  // 强制落盘
     auto end = Clock::now();
     double ms = ElapsedMs(start, end);
     std::printf("[随机写] %lld 条，耗时 %.1f ms，吞吐 %.0f ops/s\n", n, ms,
@@ -109,6 +111,7 @@ int main(int argc, char** argv) {
     for (long long i = 0; i < n; ++i) {
       e.Put(make_key(i), make_value(i));
     }
+    e.Flush();  // 先落盘，保证下面的随机读走 SSTable 路径
 
     std::vector<long long> order(n);
     for (long long i = 0; i < n; ++i) order[i] = i;
@@ -137,6 +140,7 @@ int main(int argc, char** argv) {
         e.Put(make_key(i), make_value(i + r * n));  // value 每次不同
       }
     }
+    e.Flush();  // 强制落盘
     auto end = Clock::now();
     long long total = rounds * n;
     double ms = ElapsedMs(start, end);
