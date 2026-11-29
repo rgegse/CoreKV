@@ -42,11 +42,10 @@ Engine::Engine(const std::string& dir)
       wal_(std::make_unique<WAL>(dir_ + "/wal.log")),
       manifest_(dir_ + "/manifest.log") {
   // 重放 WAL：把崩溃前没来得及刷盘的写入恢复到 MemTable
-  wal_->Replay([this](WAL::RecordType type, const Slice& key,
-                      const Slice& value) {
-    if (type == WAL::kPut) {
+  wal_->Replay([this](RecordType type, const Slice& key, const Slice& value) {
+    if (type == RecordType::kPut) {
       mem_->Put(key, value);
-    } else if (type == WAL::kDelete) {
+    } else if (type == RecordType::kDelete) {
       mem_->Put(key, Slice(kTombstone));
     }
     return true;  // 继续处理下一条记录
@@ -58,8 +57,8 @@ Engine::~Engine() {
 }
 
 Status Engine::Put(const Slice& key, const Slice& value) {
-  // 1. 先写 WAL（崩溃恢复的前提），失败直接返回
-  Status s = wal_->Append(WAL::kPut, key, value);
+  // 1. 先写 WAL（攒进批量缓冲区，够一批才真正落盘）
+  Status s = wal_->Append(RecordType::kPut, key, value);
   if (!s.ok()) {
     return s;
   }
@@ -73,8 +72,8 @@ Status Engine::Put(const Slice& key, const Slice& value) {
 }
 
 Status Engine::Delete(const Slice& key) {
-  // 1. 先写 WAL（记录这是一次删除）
-  Status s = wal_->Append(WAL::kDelete, key, Slice());
+  // 1. 先写 WAL（记录这是一次删除，攒进批量缓冲区）
+  Status s = wal_->Append(RecordType::kDelete, key, Slice());
   if (!s.ok()) {
     return s;
   }
@@ -160,7 +159,11 @@ Status Engine::FlushMemTable() {
     return s;
   }
 
-  // 5. 重置：新建空 WAL（覆盖旧的）+ 新 MemTable
+  // 5. 重置：先刷掉 WAL 缓冲区里攒着的批次，再新建空 WAL + 新 MemTable
+  Status flush_s = wal_->Flush();
+  if (!flush_s.ok()) {
+    return flush_s;
+  }
   wal_ = std::make_unique<WAL>(dir_ + "/wal.log");
   mem_ = std::make_unique<MemTable>();
 
@@ -170,11 +173,23 @@ Status Engine::FlushMemTable() {
 
 bool Engine::GetFromSSTable(const FileMetaData& meta, const Slice& key,
                             std::string* value) const {
-  // 1. 打开该 SSTable 文件
-  auto table = SSTable::Open(SSTablePath(meta.file_number));
-  if (table == nullptr) {
-    return false;
+  // 1. 先查缓存：命中则复用，避免每次重复读文件 + 解码
+  std::shared_ptr<SSTable> table;
+  for (const auto& entry : table_cache_) {
+    if (entry.first == meta.file_number) {
+      table = entry.second;
+      break;
+    }
   }
+  // 缓存未命中，才真正打开（一次读入 + 解码，之后都复用）
+  if (table == nullptr) {
+    table = SSTable::Open(SSTablePath(meta.file_number));
+    if (table == nullptr) {
+      return false;
+    }
+    table_cache_.push_back({meta.file_number, table});
+  }
+
   // 2. 查找 key
   if (table->Get(key, value)) {
     // 命中但值是 tombstone → 视为不存在

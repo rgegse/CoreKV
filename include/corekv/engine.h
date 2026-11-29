@@ -103,8 +103,9 @@ class Engine {
   Manifest manifest_;
 
   // 已打开的 SSTable 缓存：file_number -> SSTable（避免重复 Open）
-  // 简化起见，本教学版可以不缓存，每次 Get 都 Open；缓存是可选的性能优化
-  std::vector<std::pair<uint64_t, std::shared_ptr<SSTable>>> table_cache_;
+  // mutable：GetFromSSTable 是 const 方法，但缓存属于惰性优化，逻辑上不改变
+  // 引擎状态，故声明为 mutable 允许在 const 方法里更新
+  mutable std::vector<std::pair<uint64_t, std::shared_ptr<SSTable>>> table_cache_;
 
   // tombstone 的哨兵值（Delete 时写这个，Get 时识别它）
   static const char* kTombstone;

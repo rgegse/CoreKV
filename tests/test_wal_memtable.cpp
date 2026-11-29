@@ -10,6 +10,7 @@
 #include "test_framework.h"
 
 using corekv::MemTable;
+using corekv::RecordType;
 using corekv::Slice;
 using corekv::WAL;
 
@@ -65,17 +66,17 @@ TEST(WAL_AppendAndReplay) {
 
   {
     WAL wal(path);
-    CHECK(wal.Append(WAL::kPut, "k1", "v1").ok());
-    CHECK(wal.Append(WAL::kPut, "k2", "v2").ok());
-    CHECK(wal.Append(WAL::kDelete, "k3", "").ok());
+    CHECK(wal.Append(RecordType::kPut, "k1", "v1").ok());
+    CHECK(wal.Append(RecordType::kPut, "k2", "v2").ok());
+    CHECK(wal.Append(RecordType::kDelete, "k3", "").ok());
   }  // 析构关闭文件
 
   // 重放
   WAL wal(path);
   int count = 0;
   std::string last_key, last_value;
-  WAL::RecordType last_type = WAL::kPut;
-  auto cb = [&](WAL::RecordType t, const Slice& k, const Slice& v) {
+  RecordType last_type = RecordType::kPut;
+  auto cb = [&](RecordType t, const Slice& k, const Slice& v) {
     ++count;
     last_type = t;
     last_key = k.ToString();
@@ -84,7 +85,7 @@ TEST(WAL_AppendAndReplay) {
   };
   CHECK(wal.Replay(cb).ok());
   CHECK_EQ(count, 3);
-  CHECK_EQ(last_type, WAL::kDelete);
+  CHECK_EQ(last_type, RecordType::kDelete);
   CHECK_EQ(last_key, std::string("k3"));
 
   std::remove(path.c_str());
@@ -97,7 +98,7 @@ TEST(WAL_EmptyFile) {
 
   WAL wal(path);
   int count = 0;
-  auto cb = [&](WAL::RecordType, const Slice&, const Slice&) {
+  auto cb = [&](RecordType, const Slice&, const Slice&) {
     ++count;
     return true;
   };

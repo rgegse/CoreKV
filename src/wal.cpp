@@ -77,47 +77,78 @@ WAL::WAL(const std::string& filename) : filename_(filename), file_(nullptr) {
   file_ = std::fopen(filename.c_str(), "a+b");
 }
 
-WAL::~WAL() { Close(); }
+WAL::~WAL() {
+  // 析构前把缓冲区里攒着还没落盘的批次刷掉，避免数据丢失
+  Flush();
+  Close();
+}
 
 Status WAL::Append(RecordType type, const Slice& key, const Slice& value) {
+  // 1. 先把这条操作攒进批量缓冲区
+  if (type == RecordType::kPut) {
+    batch_.Put(key.ToString(), value.ToString());
+  } else {
+    batch_.Delete(key.ToString());
+  }
+
+  // 2. 缓冲区满（达到阈值）则落盘一批
+  if (batch_.size() >= kBatchSize) {
+    return Flush();
+  }
+  return Status::OK();
+}
+
+Status WAL::Flush() {
+  // 缓冲区为空，无需刷盘
+  if (batch_.size() == 0) {
+    return Status::OK();
+  }
   if (file_ == nullptr) {
     return Status::IOError("WAL 文件未打开: " + filename_);
   }
 
-  const uint32_t key_len = static_cast<uint32_t>(key.size());
-  const uint32_t value_len = static_cast<uint32_t>(value.size());
-  const uint32_t length = 1 + 4 + key_len + 4 + value_len;
+  // 逐条编码写入（数据先写进 FILE* 的缓冲区，很快）
+  const std::vector<WriteBatch::Op>& ops = batch_.data();
+  for (const auto& u : ops) {
+    const uint32_t key_len = static_cast<uint32_t>(u.key.size());
+    const uint32_t value_len = static_cast<uint32_t>(u.value.size());
+    const uint32_t length = 1 + 4 + key_len + 4 + value_len;
 
-  // 组装 body（type 之后的部分，供 CRC 校验）
-  std::string body;
-  body.resize(length);
-  char* p = &body[0];
-  p[0] = static_cast<char>(type);
-  Encode32(p + 1, key_len);
-  memcpy(p + 5, key.data(), key_len);
-  Encode32(p + 5 + key_len, value_len);
-  memcpy(p + 9 + key_len, value.data(), value_len);
+    // 组装 body（type 之后的部分，供 CRC 校验）
+    std::string body;
+    body.resize(length);
+    char* p = &body[0];
+    p[0] = static_cast<char>(u.type);
+    Encode32(p + 1, key_len);
+    memcpy(p + 5, u.key.data(), key_len);
+    Encode32(p + 5 + key_len, value_len);
+    memcpy(p + 9 + key_len, u.value.data(), value_len);
 
-  // CRC 覆盖 [length 字段 + body]
-  char len_buf[4];
-  Encode32(len_buf, length);
-  std::string crc_input;
-  crc_input.append(len_buf, 4);
-  crc_input.append(body);
-  uint32_t crc = Crc32(crc_input.data(), crc_input.size());
+    // CRC 覆盖 [length 字段 + body]
+    char len_buf[4];
+    Encode32(len_buf, length);
+    std::string crc_input;
+    crc_input.append(len_buf, 4);
+    crc_input.append(body);
+    uint32_t crc = Crc32(crc_input.data(), crc_input.size());
 
-  // 写 [crc][length][body]
-  char crc_buf[4];
-  Encode32(crc_buf, crc);
-  if (std::fwrite(crc_buf, 1, 4, file_) != 4 ||
-      std::fwrite(len_buf, 1, 4, file_) != 4 ||
-      std::fwrite(body.data(), 1, body.size(), file_) != body.size()) {
-    return Status::IOError("WAL 写入失败");
+    // 写 [crc][length][body]
+    char crc_buf[4];
+    Encode32(crc_buf, crc);
+    if (std::fwrite(crc_buf, 1, 4, file_) != 4 ||
+        std::fwrite(len_buf, 1, 4, file_) != 4 ||
+        std::fwrite(body.data(), 1, body.size(), file_) != body.size()) {
+      return Status::IOError("WAL 写入失败");
+    }
   }
-  // 关键：fflush 落盘，保证崩溃时日志真正持久化
+
+  // 关键：fflush 落盘，保证崩溃时日志真正持久化（整批只刷一次）
   if (std::fflush(file_) != 0) {
     return Status::IOError("WAL flush 失败");
   }
+
+  // 落盘成功后清空缓冲区（关键：否则会重复写已写过的数据）
+  batch_.Clear();
   return Status::OK();
 }
 

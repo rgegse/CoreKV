@@ -54,3 +54,9 @@ add_executable(corekv_test
 )
 target_link_libraries(corekv_test PRIVATE corekv)
 add_test(NAME corekv_test COMMAND corekv_test)
+
+# 性能基准测试（benchmark）
+add_executable(corekv_bench
+  benchmark/bench.cpp
+)
+target_link_libraries(corekv_bench PRIVATE corekv)
