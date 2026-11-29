@@ -26,7 +26,21 @@
 
 ## 构建与测试
 
-依赖：CMake ≥ 3.16，支持 C++17 的编译器（本项目在 MinGW/MSYS2 下开发）。
+依赖：CMake ≥ 3.16，支持 C++17 的编译器（g++ 9+ / MinGW / clang 均可）。
+
+```bash
+# Linux / macOS
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j$(nproc)
+
+# 跑测试
+cd build && ctest --output-on-failure
+
+# 跑性能基准（10 万条）
+./corekv_bench ./bench_data 100000
+```
+
+在 Windows + MinGW/MSYS2 下开发时，可改用：
 
 ```bash
 mkdir build && cd build
@@ -35,8 +49,20 @@ mingw32-make corekv_test
 ./corekv_test.exe
 ```
 
-在 Linux/macOS 下可改用 `make`。
-
 ## 测试
 
 42 个单元测试，覆盖所有模块，不依赖 gtest，使用极简自研测试框架（`tests/test_framework.h`）。
+
+## 性能基准
+
+完整数据与口径说明见 [benchmark/PERFORMANCE.md](benchmark/PERFORMANCE.md)。
+
+10 万条实测吞吐（Linux）：
+
+| 场景 | 吞吐 |
+|------|------|
+| 顺序写 | 521,766 ops/s |
+| 随机写 | 301,982 ops/s |
+| 随机读 | 363,615 ops/s |
+| 覆盖写 | 247,304 ops/s |
+
