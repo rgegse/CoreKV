@@ -1,25 +1,3 @@
-// ============================================================================
-// SSTable：磁盘上的有序字符串表（Sorted String Table）
-//
-// 结构：一个 SSTable 文件由多个「数据块(Data Block)」组成，末尾有一个
-// 「索引块(Index Block)」+ Footer 记录元信息。每个数据块内部是若干条
-// 有序的 key/value 记录。
-//
-// 文件布局（从前往后）：
-//   [Data Block 0][Data Block 1]...[Data Block N-1][Index Block][Footer]
-//
-// Data Block 内部（前缀压缩 + 重启点）：
-//   记录 = [shared_len][non_shared_len][value_len][key_suffix][value]
-//   - shared_len：与上一条 key 共享的前缀长度
-//   - non_shared_len：本 key 独有的后缀长度
-//   - 每隔 kRestartInterval 条记录设一个「重启点」，重启点的 shared_len=0
-//     （不依赖前一条），这样能快速二分定位，平衡压缩率与查询速度
-//
-// 为什么前缀压缩：相邻的 key 往往共享长前缀（如 "user:1001", "user:1002"），
-// 只存后缀能大幅减小文件体积。重启点则是「牺牲一点压缩率换查询速度」——
-// 查找时先二分定位到重启点，再线性扫到目标 key，避免从头扫到尾。
-// ============================================================================
-
 #pragma once
 
 #include <cstdint>

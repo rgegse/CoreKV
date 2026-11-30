@@ -1,30 +1,3 @@
-// ============================================================================
-// BloomFilter 实现 —— 请你手搓
-//
-// 架构已定（见 include/corekv/bloom_filter.h），你只需填函数体。
-//
-// 设计要点：
-//   1. 构造函数：
-//      - k_ = 哈希函数个数，经验公式 k ≈ bits_per_key * 0.69（0.69 = ln2，
-//        这是误报率最低的最优 k）。至少 1，至多 30。
-//      - bits_ = 位图总 bit 数。教学简化：构造函数不知道元素个数，就按
-//        一个固定预算分配，如 bits_ = bits_per_key * 1024。
-//      - bytes_ = 分配 (bits_ + 7) / 8 个字节，初始化为 0。
-//   2. Add(key)：对 i = 0..k_-1，算 pos = Hash(key, i)，把第 pos 位置 1。
-//      置位：bytes_[pos / 8] |= (1 << (pos % 8))
-//   3. MayContain(key)：对 i = 0..k_-1，算 pos，检查第 pos 位。
-//      只要有一个是 0 就返回 false；全 1 返回 true。
-//      检查：bytes_[pos / 8] & (1 << (pos % 8))
-//   4. Hash(key, i)：双重哈希。
-//      先算两个 32 位基础哈希 h1、h2（用下面的 Hash32，换不同 seed），
-//      第 i 个哈希 = (h1 + i * h2) % bits_
-//
-// 下面已给你一个现成的 32 位哈希函数 Hash32（MurmurHash 简化版），
-// 直接调用即可：
-//   uint32_t h1 = Hash32(key.data(), key.size(), 0xbc9f1d34);
-//   uint32_t h2 = Hash32(key.data(), key.size(), 0x9e3779b9);
-// ============================================================================
-
 #include <algorithm>
 
 #include "corekv/bloom_filter.h"

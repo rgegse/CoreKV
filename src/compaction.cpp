@@ -1,34 +1,3 @@
-// ============================================================================
-// Compaction 实现 —— 请你手搓
-//
-// 架构已定（见 include/corekv/compaction.h），你只需填两个函数：
-//   - Merge：多路归并 N 个有序 SSTable → 1 个
-//   - MaybeScheduleCompact：L0 文件数达标时触发 L0+L1 合并并更新 manifest
-//
-// 你可直接使用的工具（都已实现）：
-//   - SSTable::Open(filename)：打开一个 sst 文件，返回 shared_ptr<SSTable>
-//     （打开失败返回 nullptr）
-//   - SSTable::Iterator it(table.get())：迭代一个表，从小到大
-//       it.Valid()         是否还有元素
-//       it.key() / it.value()  当前 key / value（返回 Slice）
-//       it.Next()          前进到下一个元素
-//   - SSTable::Build(filename, kvs)：把一组「已排序」的 KV 写盘
-//       SSTable::KV { std::string key; std::string value; }
-//   - SSTable::FirstKey() / LastKey()：返回 Slice（判断 key 范围）
-//   - Slice 之间比较用 .compare() 或直接 .ToString() 转 string 再 < 比较
-//   - manifest->files()：所有 FileMetaData（含 level / file_number / smallest / largest）
-//   - manifest->next_file_number()：下一个可用编号
-//   - manifest->RemoveFile(file_number) / AddFile(meta)
-//
-// 关键提示：
-//   - Merge 里「相同 key 取层级小的」：用一个 vector<size_t> 记录每个输入
-//     表对应的 level，比较 key 相等时看谁的 level 更小，小的那个胜出
-//   - 多路归并不要每次全量扫描找最小值（O(n^2)），保持每个表一个 Iterator，
-//     每次在所有「当前有效」的表里挑 key 最小的那个前进即可（教学版 O(k·n)）
-//   - 文件名拼接：dir + "/" + std::to_string(file_number) + ".sst"
-//   - 重叠判定：A.largest >= B.smallest && B.largest >= A.smallest
-// ============================================================================
-
 #include "corekv/compaction.h"
 
 #include <algorithm>

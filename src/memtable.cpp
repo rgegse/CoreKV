@@ -1,28 +1,3 @@
-// ============================================================================
-// MemTable 实现 —— 请你手搓
-//
-// 架构已定（见 include/corekv/memtable.h），你只需填业务逻辑函数体。
-//
-// 内部 key 编码格式（重要，所有读写都围绕它）：
-//   [user_key_len(4) | user_key | seq(8，降序) | value_len(4) | value]
-//   - seq 降序编码：存 ~seq，这样同一 user_key 里 seq 最大（最新）的排最前
-//   - 查找时 Seek 到 [key_len|key] 前缀，命中的第一条就是最新版本
-//
-// 下面「基础工具函数」（匿名命名空间里）已为你保留，可直接用：
-//   - Encode32(dst, v) / Decode32(p)：小端 4 字节编码/解码
-//   - EncodeSeqDesc(dst, v) / DecodeSeqDesc(p)：seq 降序编码/解码
-//
-// 你要实现的业务函数（对照头文件）：
-//   1. 构造函数：table_(&arena_) 初始化、sequence_ 置 0
-//   2. EncodeKey(user_key, seq, value)：按上面格式拼出内部 key 字符串
-//   3. Put(key, value)：EncodeKey(key, sequence_++, value) 后 table_.Insert
-//   4. Get(key, *value)：构造 [key_len|key] 前缀，Seek 后校验是否匹配该 key，
-//      匹配则跳过 seq 解析出 value 写入 *value 并返回 true，否则 false
-//   5. ApproximateMemoryUsage()：返回 arena_.MemoryUsage()
-//   6. 迭代器：构造时 SeekToFirst；Next 时跳过所有同 key 的旧版本；
-//      key()/value() 从内部 key 里解析出 user_key 和 value
-// ============================================================================
-
 #include "corekv/memtable.h"
 
 #include <cstring>

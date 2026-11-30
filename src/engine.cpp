@@ -1,30 +1,3 @@
-// ============================================================================
-// Engine 实现 —— 请你手搓
-//
-// 架构已定（见 include/corekv/engine.h），你只需填函数体。
-//
-// 你可直接使用的工具（都已实现）：
-//   - MemTable：mem_->Put(key, value) / mem_->Get(key, *value)
-//     mem_->ApproximateMemoryUsage() 查内存占用
-//     MemTable::Iterator it(mem_.get()) 遍历（已有序 + 去重）
-//   - WAL：wal_->Append(WAL::kPut/kDelete, key, value) / wal_->Replay(callback)
-//   - SSTable：SSTable::Build(path, kvs) / SSTable::Open(path) / table->Get(key, *value)
-//   - Manifest：manifest_.AddFile(meta) / RemoveFile(n) / files() / next_file_number()
-//   - Compaction：Compaction::MaybeScheduleCompact(&manifest_, dir_)
-//
-// 关键设计（写代码前先想清楚）：
-//   - 删除用 tombstone：Delete 就是 Put 一个哨兵值（kTombstone），Get 时
-//     读到这个值就当作「不存在」。真正的物理删除留给 compaction。
-//   - 读顺序：MemTable → L0 → L1（层级越小越新），命中就停。
-//   - flush：MemTable 内存 >= kMemTableSize 时刷成 SSTable，并清空 WAL。
-//   - 恢复：构造函数里先重放 WAL 到 MemTable，Manifest 自动 Recover。
-//
-// 文件路径约定（都在 dir_ 下）：
-//   - WAL：    dir_ + "/wal.log"
-//   - Manifest：dir_ + "/manifest.log"（文件名可自定义）
-//   - SSTable：dir_ + "/" + std::to_string(n) + ".sst"
-// ============================================================================
-
 #include "corekv/engine.h"
 
 #include <algorithm>

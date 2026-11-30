@@ -1,39 +1,3 @@
-// ============================================================================
-// Manifest 实现 —— 请你手搓
-//
-// 架构已定（见 include/corekv/manifest.h），你只需填函数体。
-//
-// 记录编码格式（每条，全部小端）：
-//   [op: 1B][level: 4B][file_number: 8B]
-//   [smallest_len: 4B][smallest]
-//   [largest_len: 4B][largest]
-//
-// 下面「基础工具函数」已为你保留，可直接用：
-//   - Encode32(dst, v) / Decode32(src)：小端 4 字节编解码
-//   - Encode64(dst, v) / Decode64(src)：小端 8 字节编解码
-//
-// 你要实现的业务函数（对照头文件）：
-//   1. 构造函数：
-//      - filename_ = filename
-//      - 先用 fopen(filename, "r") 判断文件是否存在：
-//        * 存在：关掉，再用 fopen(filename, "a+b") 打开（追加）
-//        * 不存在：用 fopen(filename, "a+b") 创建
-//      - 若 file_ 成功打开且文件已存在，调用 Recover() 恢复状态
-//        （注意：Recover 前 file_ 必须已经是读写模式，因为 Recover 里要 fseek）
-//   2. 析构函数：fclose(file_)
-//   3. AppendOp(op, level, file_number, smallest, largest)：
-//      组装一条记录，按上面格式 fwrite，再 fflush；失败返回 IOError
-//   4. AddFile(meta)：更新 next_file_number_（取 max），调 AppendOp(kAdd, ...)
-//   5. RemoveFile(file_number)：调 AppendOp(kRemove, level=0, ...)，key 范围留空
-//   6. Recover()：fseek 回开头，循环读每条记录，根据 op 增删 files_，
-//      并更新 next_file_number_；读到的尾部残缺记录丢弃，格式错返回 Corruption
-//
-// 关键提示：
-//   - 每条记录的固定头是 1+4+8 = 13 字节，读这 13 字节才知道 smallest_len
-//   - 用 fread 读，n==0 是 EOF，n < 期望字节数是尾部残缺（丢弃 break）
-//   - RemoveFile 时从 files_ 里删掉 file_number 匹配的那条（用 erase）
-// ============================================================================
-
 #include "corekv/manifest.h"
 
 #include <cstring>

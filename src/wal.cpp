@@ -1,32 +1,3 @@
-// ============================================================================
-// WAL 实现 —— 请你手搓
-//
-// 架构已定（见 include/corekv/wal.h），你只需填业务逻辑函数体。
-//
-// 记录编码格式（全部小端序）：
-//   [CRC32: 4B][length: 4B][type: 1B][key_len: 4B][key][value_len: 4B][value]
-//   - length = 1 + 4 + key_len + 4 + value_len（即 type 之后的字节数）
-//   - CRC32 覆盖 length 及其之后的所有字节（不含 CRC 本身）
-//
-// 重要实现细节：
-//   - 用 C 标准库 FILE*（本项目踩过坑：MSYS2 下 POSIX fd 读取异常，改用 FILE*）
-//   - 写完后必须 fflush 落盘，保证崩溃时日志真正持久化
-//
-// 下面「基础工具函数」已为你保留，可直接用：
-//   - Encode32(dst, v) / Decode32(src)：小端 4 字节编码/解码（匿名命名空间）
-//   - WAL::Crc32(data, n)：查表法 CRC32（已实现好）
-//
-// 你要实现的业务函数（对照头文件）：
-//   1. 构造函数：filename_ = filename，用 fopen(filename, "a+b") 打开
-//      （读写 + 追加，不存在则创建），失败 file_ 为 nullptr
-//   2. 析构函数：Close()
-//   3. Append(type, key, value)：组装 body 和 CRC，写 [crc][length][body]，
-//      最后 fflush；任一步失败返回 IOError
-//   4. Replay(callback)：fseek 回开头，循环读每条记录，校验 CRC，
-//      解析出 type/key/value 调 callback；尾部残缺记录丢弃，损坏返回 Corruption
-//   5. Close()：fclose 并置 file_ 为 nullptr
-// ============================================================================
-
 #include "corekv/wal.h"
 
 #include <cstring>

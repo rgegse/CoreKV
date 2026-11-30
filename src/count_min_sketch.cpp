@@ -1,13 +1,3 @@
-// ============================================================================
-// CountMinSketch 实现
-//
-// 核心：
-//   Add(key)：对每行 i，算 pos = Hash(key, i)，把 table_[i][pos] += 1
-//   Estimate(key)：对每行 i，算 pos，取 min(table_[i][pos])
-//
-// 哈希复用 MurmurHash2（与 bloom_filter 相同的实现，用不同 seed 区分行）
-// ============================================================================
-
 #include <algorithm>
 
 #include "corekv/count_min_sketch.h"
