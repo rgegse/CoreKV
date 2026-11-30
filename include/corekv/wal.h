@@ -20,17 +20,24 @@ class WAL {
   WAL& operator=(const WAL&) = delete;
 
   // 追加一条记录到批量缓冲区；当缓冲区达到阈值时自动落盘（fflush）。
+  // seq 为版本号，崩溃恢复时用于还原写入顺序。
   // 返回 Status：kOk 表示已缓存（或已随批次落盘）。
-  Status Append(RecordType type, const Slice& key, const Slice& value);
+  Status Append(RecordType type, const Slice& key, const Slice& value,
+                uint64_t seq);
 
   // 读取并重放所有记录。callback 每条有效记录调用一次：
-  //   callback(type, key, value) -> 返回 false 表示提前停止
+  //   callback(type, key, value, seq) -> 返回 false 表示提前停止
   // 返回 Status：kOk 表示全部重放完成，kCorruption 表示日志损坏
-  Status Replay(std::function<bool(RecordType, const Slice&, const Slice&)>
-                    callback);
+  Status Replay(
+      std::function<bool(RecordType, const Slice&, const Slice&, uint64_t)>
+          callback);
 
   // 强制把当前缓冲区里攒着的批次立即落盘（Engine flush 前调用）
   Status Flush();
+
+  // 清空日志：先刷掉缓冲区残留，再把文件截断到 0 字节并重新打开。
+  // 用于 flush 之后——数据已持久化到 SSTable，WAL 里的记录不再需要。
+  Status Clear();
 
   // 关闭文件（析构时也会调用）
   void Close();

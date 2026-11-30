@@ -14,12 +14,17 @@ Engine::Engine(const std::string& dir)
       mem_(std::make_unique<MemTable>()),
       wal_(std::make_unique<WAL>(dir_ + "/wal.log")),
       manifest_(dir_ + "/manifest.log") {
-  // 重放 WAL：把崩溃前没来得及刷盘的写入恢复到 MemTable
-  wal_->Replay([this](RecordType type, const Slice& key, const Slice& value) {
+  // 重放 WAL：把崩溃前没来得及刷盘的写入恢复到 MemTable，并还原全局 seq
+  wal_->Replay([this](RecordType type, const Slice& key, const Slice& value,
+                      uint64_t seq) {
     if (type == RecordType::kPut) {
       mem_->Put(key, value);
     } else if (type == RecordType::kDelete) {
       mem_->Put(key, Slice(kTombstone));
+    }
+    // 还原全局 seq：保证重启后新写入的 seq 不会比已恢复的小
+    if (seq >= seq_) {
+      seq_ = seq + 1;
     }
     return true;  // 继续处理下一条记录
   });
@@ -30,13 +35,15 @@ Engine::~Engine() {
 }
 
 Status Engine::Put(const Slice& key, const Slice& value) {
-  // 1. 先写 WAL（攒进批量缓冲区，够一批才真正落盘）
-  Status s = wal_->Append(RecordType::kPut, key, value);
+  // 分配全局版本号
+  uint64_t seq = seq_++;
+  // 1. 先写 WAL（带 seq，崩溃恢复时还原顺序）
+  Status s = wal_->Append(RecordType::kPut, key, value, seq);
   if (!s.ok()) {
     return s;
   }
-  // 2. 再写 MemTable（内存，最新数据）
-  mem_->Put(key, value);
+  // 2. 再写 MemTable（内存，最新数据，带同一 seq）
+  mem_->Put(key, value, seq);
   // 3. 内存超阈值则刷盘
   if (mem_->ApproximateMemoryUsage() >= kMemTableSize) {
     return FlushMemTable();
@@ -45,13 +52,15 @@ Status Engine::Put(const Slice& key, const Slice& value) {
 }
 
 Status Engine::Delete(const Slice& key) {
-  // 1. 先写 WAL（记录这是一次删除，攒进批量缓冲区）
-  Status s = wal_->Append(RecordType::kDelete, key, Slice());
+  // 分配全局版本号
+  uint64_t seq = seq_++;
+  // 1. 先写 WAL（记录这是一次删除，带 seq）
+  Status s = wal_->Append(RecordType::kDelete, key, Slice(), seq);
   if (!s.ok()) {
     return s;
   }
-  // 2. 写 tombstone 进 MemTable（删除标记，不是真删数据）
-  mem_->Put(key, Slice(kTombstone));
+  // 2. 写 tombstone 进 MemTable（删除标记，带同一 seq）
+  mem_->Put(key, Slice(kTombstone), seq);
   // 3. 同样判断是否刷盘
   if (mem_->ApproximateMemoryUsage() >= kMemTableSize) {
     return FlushMemTable();
@@ -60,7 +69,7 @@ Status Engine::Delete(const Slice& key) {
 }
 
 Status Engine::Get(const Slice& key, std::string* value) {
-  // 1. 先查 MemTable（最新数据在这）
+  // 1. 先查 MemTable（最新数据在这，且永远比 SSTable 新）
   if (mem_->Get(key, value)) {
     // 命中：但若是 tombstone，说明这个 key 已删除
     if (*value == kTombstone) {
@@ -69,21 +78,35 @@ Status Engine::Get(const Slice& key, std::string* value) {
     return Status::OK();
   }
 
-  // 2. 按 level 从小到大（0 先于 1）遍历 SSTable
-  //    manifest_.files() 已按加入顺序排列，这里显式按 level 排序保证顺序正确
+  // 2. 遍历所有 SSTable，记录 seq 最大的命中（区分新旧版本）
+  //    关键：删除墓碑也是一个「版本」，读到它要能阻止继续翻旧文件。
   const auto& files = manifest_.files();
-  std::vector<FileMetaData> sorted(files.begin(), files.end());
-  std::sort(sorted.begin(), sorted.end(),
-            [](const FileMetaData& a, const FileMetaData& b) {
-              return a.level < b.level;
-            });
+  bool found = false;
+  uint64_t best_seq = 0;
+  std::string best_value;
+  bool best_is_delete = false;
 
-  for (const auto& meta : sorted) {
+  for (const auto& meta : files) {
     std::string v;
-    if (GetFromSSTable(meta, key, &v)) {
-      *value = v;
-      return Status::OK();
+    uint64_t seq = 0;
+    bool is_delete = false;
+    if (GetFromSSTable(meta, key, &v, &seq, &is_delete)) {
+      // 只有 seq 更大的才更新（同 key 多个版本，保留最新）
+      if (!found || seq > best_seq) {
+        found = true;
+        best_seq = seq;
+        best_value = std::move(v);
+        best_is_delete = is_delete;
+      }
     }
+  }
+
+  if (found) {
+    if (best_is_delete) {
+      return Status::NotFound("key 不存在（已删除）");
+    }
+    *value = best_value;
+    return Status::OK();
   }
 
   // 3. 全没命中
@@ -111,6 +134,8 @@ Status Engine::FlushMemTable() {
     SSTable::KV kv;
     kv.key = it.key().ToString();
     kv.value = it.value().ToString();
+    kv.seq = it.seq();                          // 带上版本号
+    kv.is_delete = (kv.value == kTombstone);    // 识别删除墓碑
     kvs.push_back(kv);
     it.Next();
   }
@@ -132,12 +157,12 @@ Status Engine::FlushMemTable() {
     return s;
   }
 
-  // 5. 重置：先刷掉 WAL 缓冲区里攒着的批次，再新建空 WAL + 新 MemTable
-  Status flush_s = wal_->Flush();
-  if (!flush_s.ok()) {
-    return flush_s;
+  // 5. 重置：先刷掉 WAL 缓冲区里攒着的批次，再清空 WAL 文件（数据已进 SSTable，
+  //    旧记录不再需要，否则会无限膨胀、重启时全量重放），最后重置 MemTable
+  Status clear_s = wal_->Clear();
+  if (!clear_s.ok()) {
+    return clear_s;
   }
-  wal_ = std::make_unique<WAL>(dir_ + "/wal.log");
   mem_ = std::make_unique<MemTable>();
 
   // 6. 触发合并（若 L0 达阈值）
@@ -145,7 +170,8 @@ Status Engine::FlushMemTable() {
 }
 
 bool Engine::GetFromSSTable(const FileMetaData& meta, const Slice& key,
-                            std::string* value) const {
+                            std::string* value, uint64_t* seq,
+                            bool* is_delete) const {
   // 1. 先查缓存：命中则复用，避免每次重复读文件 + 解码
   std::shared_ptr<SSTable> table;
   for (const auto& entry : table_cache_) {
@@ -163,15 +189,8 @@ bool Engine::GetFromSSTable(const FileMetaData& meta, const Slice& key,
     table_cache_.push_back({meta.file_number, table});
   }
 
-  // 2. 查找 key
-  if (table->Get(key, value)) {
-    // 命中但值是 tombstone → 视为不存在
-    if (*value == kTombstone) {
-      return false;
-    }
-    return true;
-  }
-  return false;
+  // 2. 查找 key（带 seq 和删除标记）
+  return table->Get(key, value, seq, is_delete);
 }
 
 std::string Engine::SSTablePath(uint64_t file_number) const {

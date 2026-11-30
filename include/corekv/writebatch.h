@@ -19,18 +19,19 @@ class WriteBatch {
     RecordType type;
     std::string key;
     std::string value;
+    uint64_t seq = 0;  // 版本号（越大越新，崩溃恢复时用于还原顺序）
   };
 
   WriteBatch() = default;
 
   // 往批次里加一条 Put
-  void Put(const std::string& key, const std::string& value) {
-    ops_.push_back({RecordType::kPut, key, value});
+  void Put(const std::string& key, const std::string& value, uint64_t seq) {
+    ops_.push_back({RecordType::kPut, key, value, seq});
   }
 
   // 往批次里加一条 Delete
-  void Delete(const std::string& key) {
-    ops_.push_back({RecordType::kDelete, key, ""});
+  void Delete(const std::string& key, uint64_t seq) {
+    ops_.push_back({RecordType::kDelete, key, "", seq});
   }
 
   // 当前批次里的操作数

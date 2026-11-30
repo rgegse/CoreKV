@@ -60,6 +60,16 @@ void MemTable::Put(const Slice& key, const Slice& value) {
   table_.Insert(encoded);
 }
 
+void MemTable::Put(const Slice& key, const Slice& value, uint64_t seq) {
+  // 用外部指定的 seq（Engine 的全局版本号）
+  std::string encoded = EncodeKey(key, seq, value);
+  table_.Insert(encoded);
+  // 同步内部 sequence_，保证后续不带 seq 的 Put 也能正确递增
+  if (seq >= sequence_) {
+    sequence_ = seq + 1;
+  }
+}
+
 bool MemTable::Get(const Slice& key, std::string* value) const {
   std::string prefix;
   Encode32(&prefix, static_cast<uint32_t>(key.size()));
@@ -122,6 +132,13 @@ Slice MemTable::Iterator::value() const {
   const char* p = encoded.data() + 4 + key_len + 8;  // 跳过 key_len + key + seq
   uint32_t value_len = Decode32(p);
   return Slice(p + 4, value_len);
+}
+
+uint64_t MemTable::Iterator::seq() const {
+  Slice encoded = iter_.key();
+  uint32_t key_len = Decode32(encoded.data());
+  // seq 在 [key_len(4) + key] 之后，8 字节降序编码
+  return DecodeSeqDesc(encoded.data() + 4 + key_len);
 }
 
 }  // namespace corekv

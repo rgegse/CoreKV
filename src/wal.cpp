@@ -54,12 +54,13 @@ WAL::~WAL() {
   Close();
 }
 
-Status WAL::Append(RecordType type, const Slice& key, const Slice& value) {
+Status WAL::Append(RecordType type, const Slice& key, const Slice& value,
+                   uint64_t seq) {
   // 1. 先把这条操作攒进批量缓冲区
   if (type == RecordType::kPut) {
-    batch_.Put(key.ToString(), value.ToString());
+    batch_.Put(key.ToString(), value.ToString(), seq);
   } else {
-    batch_.Delete(key.ToString());
+    batch_.Delete(key.ToString(), seq);
   }
 
   // 2. 缓冲区满（达到阈值）则落盘一批
@@ -83,7 +84,8 @@ Status WAL::Flush() {
   for (const auto& u : ops) {
     const uint32_t key_len = static_cast<uint32_t>(u.key.size());
     const uint32_t value_len = static_cast<uint32_t>(u.value.size());
-    const uint32_t length = 1 + 4 + key_len + 4 + value_len;
+    // body = [type(1)][key_len(4)][key][value_len(4)][value][seq(8)]
+    const uint32_t length = 1 + 4 + key_len + 4 + value_len + 8;
 
     // 组装 body（type 之后的部分，供 CRC 校验）
     std::string body;
@@ -94,6 +96,12 @@ Status WAL::Flush() {
     memcpy(p + 5, u.key.data(), key_len);
     Encode32(p + 5 + key_len, value_len);
     memcpy(p + 9 + key_len, u.value.data(), value_len);
+    // seq 用 8 字节小端编码，写在 value 之后
+    uint64_t seq = u.seq;
+    char* sp = p + 9 + key_len + value_len;
+    for (int i = 0; i < 8; ++i) {
+      sp[i] = static_cast<char>((seq >> (8 * i)) & 0xff);
+    }
 
     // CRC 覆盖 [length 字段 + body]
     char len_buf[4];
@@ -124,7 +132,8 @@ Status WAL::Flush() {
 }
 
 Status WAL::Replay(
-    std::function<bool(RecordType, const Slice&, const Slice&)> callback) {
+    std::function<bool(RecordType, const Slice&, const Slice&, uint64_t)>
+        callback) {
   if (file_ == nullptr) {
     return Status::OK();
   }
@@ -163,15 +172,40 @@ Status WAL::Replay(
     RecordType type = static_cast<RecordType>(body[0]);
     uint32_t key_len = Decode32(body.data() + 1);
     uint32_t value_len = Decode32(body.data() + 5 + key_len);
-    if (5 + key_len + 4 + value_len != length) {
+    // body = [type][key_len][key][value_len][value][seq(8)]
+    if (5 + key_len + 4 + value_len + 8 != length) {
       return Status::Corruption("WAL 记录字段不匹配");
     }
     Slice key(body.data() + 5, key_len);
     Slice value(body.data() + 9 + key_len, value_len);
+    // 解析 seq（8 字节小端）
+    const char* sp = body.data() + 9 + key_len + value_len;
+    uint64_t seq = 0;
+    for (int i = 0; i < 8; ++i) {
+      seq |= static_cast<uint64_t>(static_cast<unsigned char>(sp[i]))
+             << (8 * i);
+    }
 
-    if (!callback(type, key, value)) {
+    if (!callback(type, key, value, seq)) {
       break;
     }
+  }
+  return Status::OK();
+}
+
+Status WAL::Clear() {
+  // 1. 先刷掉缓冲区里攒着还没落盘的批次（保证不丢最后一次写入）
+  Status s = Flush();
+  if (!s.ok()) {
+    return s;
+  }
+  // 2. 清空缓冲区（Flush 成功后已经 Clear 过，这里防御性再清一次）
+  batch_.Clear();
+  // 3. 关闭旧文件，再用 "w+b" 截断重开（内容清空，file_ 保持可用）
+  Close();
+  file_ = std::fopen(filename_.c_str(), "w+b");
+  if (file_ == nullptr) {
+    return Status::IOError("WAL 清空后重开失败: " + filename_);
   }
   return Status::OK();
 }

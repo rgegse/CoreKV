@@ -101,6 +101,10 @@ static std::string EncodeBlock(const std::vector<SSTable::KV>& kvs,
     block.append(key.data() + shared, non_shared);  // 只存后缀
     block.append(value.data(), value.size());
 
+    // 写 seq（8 字节小端）+ is_delete（1 字节）
+    AppendUint64(&block, kvs[i].seq);
+    block.push_back(kvs[i].is_delete ? '\1' : '\0');
+
     last_key = key;  // 更新"上一条 key"供下次比较
   }
 
@@ -273,14 +277,32 @@ Status SSTable::DecodeBlock(const Slice& block_data, Block* out) {
     std::string value(p, value_len);
     p += value_len;
 
+    // 读 seq（8 字节）+ is_delete（1 字节）
+    if (p + 9 > data_end) {
+      return Status::Corruption("SSTable block 缺少 seq/delete 字段");
+    }
+    uint64_t seq = ReadUint64(p);
+    p += 8;
+    bool is_delete = (*p != '\0');
+    p += 1;
+
     out->keys.push_back(key);
     out->values.push_back(value);
+    out->seqs.push_back(seq);
+    out->is_deletes.push_back(is_delete);
     last_key = key;
   }
   return Status::OK();
 }
 
 bool SSTable::Get(const Slice& key, std::string* value) const {
+  uint64_t seq;
+  bool is_delete;
+  return Get(key, value, &seq, &is_delete);
+}
+
+bool SSTable::Get(const Slice& key, std::string* value, uint64_t* seq,
+                  bool* is_delete) const {
   // 二分定位到第一个 last_key >= key 的块
   auto it = std::lower_bound(
       index_.begin(), index_.end(), key,
@@ -299,6 +321,8 @@ bool SSTable::Get(const Slice& key, std::string* value) const {
   for (size_t i = 0; i < block.keys.size(); ++i) {
     if (block.keys[i] == key.ToString()) {
       *value = block.values[i];
+      if (seq) *seq = block.seqs[i];
+      if (is_delete) *is_delete = block.is_deletes[i];
       return true;
     }
   }
@@ -325,6 +349,8 @@ SSTable::Iterator::Iterator(const SSTable* table)
   }
   key_ = table_->blocks_[0].keys[0];
   value_ = table_->blocks_[0].values[0];
+  seq_ = table_->blocks_[0].seqs[0];
+  is_delete_ = table_->blocks_[0].is_deletes[0];
 }
 
 bool SSTable::Iterator::Valid() const {
@@ -337,6 +363,8 @@ void SSTable::Iterator::Next() {
   if (offset_in_block_ < table_->blocks_[block_idx_].keys.size()) {
     key_ = table_->blocks_[block_idx_].keys[offset_in_block_];
     value_ = table_->blocks_[block_idx_].values[offset_in_block_];
+    seq_ = table_->blocks_[block_idx_].seqs[offset_in_block_];
+    is_delete_ = table_->blocks_[block_idx_].is_deletes[offset_in_block_];
   } else {
     // 当前块结束，进入下一块
     ++block_idx_;
@@ -344,11 +372,15 @@ void SSTable::Iterator::Next() {
     if (Valid()) {
       key_ = table_->blocks_[block_idx_].keys[0];
       value_ = table_->blocks_[block_idx_].values[0];
+      seq_ = table_->blocks_[block_idx_].seqs[0];
+      is_delete_ = table_->blocks_[block_idx_].is_deletes[0];
     }
   }
 }
 
 Slice SSTable::Iterator::key() const { return Slice(key_); }
 Slice SSTable::Iterator::value() const { return Slice(value_); }
+uint64_t SSTable::Iterator::seq() const { return seq_; }
+bool SSTable::Iterator::is_delete() const { return is_delete_; }
 
 }  // namespace corekv

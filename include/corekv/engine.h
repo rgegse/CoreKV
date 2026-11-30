@@ -47,9 +47,10 @@ class Engine {
   Status FlushMemTable();
 
   // 读某个 SSTable 文件（按 file_number），内部调 SSTable::Open
-  // 返回值：找到 true 且写 *value；遇到 tombstone 或不存在 false
+  // 返回值：找到 true 且写 *value/*seq/*is_delete；不存在 false
   bool GetFromSSTable(const FileMetaData& meta, const Slice& key,
-                      std::string* value) const;
+                      std::string* value, uint64_t* seq,
+                      bool* is_delete) const;
 
   // 内部工具：拼一个 SSTable 的磁盘路径
   std::string SSTablePath(uint64_t file_number) const;
@@ -75,6 +76,10 @@ class Engine {
 
   // tombstone 的哨兵值（Delete 时写这个，Get 时识别它）
   static const char* kTombstone;
+
+  // 全局递增版本号（单一事实源）：每次 Put/Delete 分配一个，越大越新。
+  // 刷盘时随 KV 一起写进 SSTable，用于跨文件/跨层判断同 key 的新旧。
+  uint64_t seq_ = 0;
 
   // MemTable 内存阈值，超过就 flush（字节）
   static const size_t kMemTableSize;

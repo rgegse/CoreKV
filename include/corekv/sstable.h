@@ -19,6 +19,8 @@ class SSTable {
   struct KV {
     std::string key;
     std::string value;
+    uint64_t seq = 0;      // 版本号（越大越新，用于区分同 key 的新旧）
+    bool is_delete = false; // 是否为删除墓碑
   };
 
   // 从一组「已排序」的 kv 构建 SSTable 文件
@@ -32,6 +34,10 @@ class SSTable {
   // 查找 key，命中则写入 *value
   bool Get(const Slice& key, std::string* value) const;
 
+  // 查找 key，命中则写入 *value，并输出该条目的 seq 与删除标记
+  bool Get(const Slice& key, std::string* value, uint64_t* seq,
+           bool* is_delete) const;
+
   // 迭代整个表（从小到大）
   class Iterator {
    public:
@@ -40,6 +46,8 @@ class SSTable {
     void Next();
     Slice key() const;
     Slice value() const;
+    uint64_t seq() const;        // 当前条目的版本号
+    bool is_delete() const;      // 当前条目是否删除墓碑
 
    private:
     const SSTable* table_;
@@ -47,6 +55,8 @@ class SSTable {
     size_t offset_in_block_;
     std::string key_;
     std::string value_;
+    uint64_t seq_ = 0;
+    bool is_delete_ = false;
   };
 
   // 第一个 key（用于层间合并时判断范围）
@@ -58,6 +68,8 @@ class SSTable {
   struct Block {
     std::vector<std::string> keys;
     std::vector<std::string> values;
+    std::vector<uint64_t> seqs;       // 每条 key 的版本号
+    std::vector<bool> is_deletes;     // 每条 key 是否删除墓碑
   };
 
   // 解码一个数据块

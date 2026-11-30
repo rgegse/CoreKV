@@ -16,6 +16,9 @@ class MemTable {
   // 插入或更新一个 key（覆盖旧值，旧版本保留但被遮蔽）
   void Put(const Slice& key, const Slice& value);
 
+  // 插入或更新一个 key，并显式指定版本号（Engine 用全局 seq 时调用）
+  void Put(const Slice& key, const Slice& value, uint64_t seq);
+
   // 查找 key，返回是否找到；找到时 *value 写入结果
   bool Get(const Slice& key, std::string* value) const;
 
@@ -30,6 +33,7 @@ class MemTable {
     void Next();
     Slice key() const;
     Slice value() const;
+    uint64_t seq() const;  // 当前条目的版本号
 
    private:
     SkipList::Iterator iter_;

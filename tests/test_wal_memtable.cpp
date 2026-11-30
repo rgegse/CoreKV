@@ -62,9 +62,9 @@ TEST(WAL_AppendAndReplay) {
 
   {
     WAL wal(path);
-    CHECK(wal.Append(RecordType::kPut, "k1", "v1").ok());
-    CHECK(wal.Append(RecordType::kPut, "k2", "v2").ok());
-    CHECK(wal.Append(RecordType::kDelete, "k3", "").ok());
+    CHECK(wal.Append(RecordType::kPut, "k1", "v1", 1).ok());
+    CHECK(wal.Append(RecordType::kPut, "k2", "v2", 2).ok());
+    CHECK(wal.Append(RecordType::kDelete, "k3", "", 3).ok());
   }  // 析构关闭文件
 
   // 重放
@@ -72,17 +72,20 @@ TEST(WAL_AppendAndReplay) {
   int count = 0;
   std::string last_key, last_value;
   RecordType last_type = RecordType::kPut;
-  auto cb = [&](RecordType t, const Slice& k, const Slice& v) {
+  uint64_t last_seq = 0;
+  auto cb = [&](RecordType t, const Slice& k, const Slice& v, uint64_t seq) {
     ++count;
     last_type = t;
     last_key = k.ToString();
     last_value = v.ToString();
+    last_seq = seq;
     return true;
   };
   CHECK(wal.Replay(cb).ok());
   CHECK_EQ(count, 3);
   CHECK_EQ(last_type, RecordType::kDelete);
   CHECK_EQ(last_key, std::string("k3"));
+  CHECK_EQ(last_seq, static_cast<uint64_t>(3));
 
   std::remove(path.c_str());
 }
@@ -94,7 +97,7 @@ TEST(WAL_EmptyFile) {
 
   WAL wal(path);
   int count = 0;
-  auto cb = [&](RecordType, const Slice&, const Slice&) {
+  auto cb = [&](RecordType, const Slice&, const Slice&, uint64_t) {
     ++count;
     return true;
   };
