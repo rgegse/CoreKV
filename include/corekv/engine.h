@@ -1,8 +1,11 @@
 #pragma once
 
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
+#include <atomic>
+
 
 #include "corekv/compaction.h"
 #include "corekv/manifest.h"
@@ -79,7 +82,13 @@ class Engine {
 
   // 全局递增版本号（单一事实源）：每次 Put/Delete 分配一个，越大越新。
   // 刷盘时随 KV 一起写进 SSTable，用于跨文件/跨层判断同 key 的新旧。
-  uint64_t seq_ = 0;
+  std::atomic<uint64_t> seq_ = 0;
+
+  // 一把大锁：串行化所有对 Engine 状态的访问。
+  // 公开方法（Put/Delete/Get/Flush）在函数第一行用 lock_guard 上锁，
+  // 私有方法（FlushMemTable/GetFromSSTable）不再加锁（调用者已持锁）。
+  // mutable：Get 是 const 方法，但需要上锁。
+  mutable std::mutex mutex_;
 
   // MemTable 内存阈值，超过就 flush（字节）
   static const size_t kMemTableSize;

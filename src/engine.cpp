@@ -35,6 +35,7 @@ Engine::~Engine() {
 }
 
 Status Engine::Put(const Slice& key, const Slice& value) {
+  std::lock_guard<std::mutex> lock(mutex_);
   // 分配全局版本号
   uint64_t seq = seq_++;
   // 1. 先写 WAL（带 seq，崩溃恢复时还原顺序）
@@ -52,6 +53,7 @@ Status Engine::Put(const Slice& key, const Slice& value) {
 }
 
 Status Engine::Delete(const Slice& key) {
+  std::lock_guard<std::mutex> lock(mutex_);
   // 分配全局版本号
   uint64_t seq = seq_++;
   // 1. 先写 WAL（记录这是一次删除，带 seq）
@@ -69,6 +71,7 @@ Status Engine::Delete(const Slice& key) {
 }
 
 Status Engine::Get(const Slice& key, std::string* value) {
+  std::lock_guard<std::mutex> lock(mutex_);
   // 1. 先查 MemTable（最新数据在这，且永远比 SSTable 新）
   if (mem_->Get(key, value)) {
     // 命中：但若是 tombstone，说明这个 key 已删除
@@ -114,6 +117,7 @@ Status Engine::Get(const Slice& key, std::string* value) {
 }
 
 Status Engine::Flush() {
+  std::lock_guard<std::mutex> lock(mutex_);
   return FlushMemTable();
 }
 
