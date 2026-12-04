@@ -1,11 +1,13 @@
 #pragma once
 
+#include <atomic>
+#include <condition_variable>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
-#include <atomic>
-
 
 #include "corekv/compaction.h"
 #include "corekv/manifest.h"
@@ -41,13 +43,21 @@ class Engine {
   Status Flush();
 
  private:
-  // 把当前 MemTable 刷成 L0 的 SSTable：
+  // 把一张 immutable MemTable 刷成 L0 的 SSTable（后台线程在锁外调用）。
   //   1. 用 MemTable 迭代器收集所有 (key, value)（已有序 + 去重）
   //   2. 分配新 file_number，SSTable::Build 落盘到 dir/NNNN.sst
   //   3. 往 Manifest 加一条 level=0 的新文件记录
-  //   4. 清空 WAL（新建一个空的 WAL 覆盖旧的），重置 MemTable
-  //   5. 触发 Compaction（若 L0 达阈值）
-  Status FlushMemTable();
+  //   4. 触发 Compaction（若 L0 达阈值）
+  // 注意：不在这里清 WAL——WAL 的清空由 MaybeClearWAL 统一在
+  //   「immutable 队列已空」时处理，避免多张在途表互相破坏恢复顺序。
+  void FlushImmutable(std::unique_ptr<MemTable> table);
+
+  // 后台线程主循环：等 immutable 队列非空，取出一张刷盘。
+  void FlusherLoop();
+
+  // 尝试清空 WAL。只在「immutable 队列已空、且当前 mutable 也接近满」
+  // 时执行，保证刷盘进度领先于 WAL 截断，崩溃恢复不丢数据。
+  void MaybeClearWAL();
 
   // 读某个 SSTable 文件（按 file_number），内部调 SSTable::Open
   // 返回值：找到 true 且写 *value/*seq/*is_delete；不存在 false
@@ -63,8 +73,11 @@ class Engine {
 
   std::string dir_;
 
-  // 当前活跃的 MemTable（写都进这里）
+  // mutable：当前写入目标，Put/Delete 都进这里
   std::unique_ptr<MemTable> mem_;
+
+  // immutable 队列：写满切下来的表，按「先满先刷」顺序由后台线程消费
+  std::deque<std::unique_ptr<MemTable>> immutable_;
 
   // 预写日志
   std::unique_ptr<WAL> wal_;
@@ -89,6 +102,13 @@ class Engine {
   // 私有方法（FlushMemTable/GetFromSSTable）不再加锁（调用者已持锁）。
   // mutable：Get 是 const 方法，但需要上锁。
   mutable std::mutex mutex_;
+
+  // 后台 flush 线程（构造时启动，析构时 join）
+  std::thread flusher_;
+  // 通知后台线程「有 immutable 表可刷」或「该退出了」
+  std::condition_variable cv_;
+  // 析构时置 true，通知后台线程退出
+  bool stopping_ = false;
 
   // MemTable 内存阈值，超过就 flush（字节）
   static const size_t kMemTableSize;
