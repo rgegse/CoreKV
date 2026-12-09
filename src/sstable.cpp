@@ -150,13 +150,32 @@ Status SSTable::Build(const std::string& filename,
     i = end;
   }
 
-  // 写 [index block][footer]
+  // 写 [index block][filter block][footer]
   uint64_t index_offset = file.size();
   file.append(index_block);
 
-  // Footer：[magic 8B][index_offset 8B]
+  // 构建布隆过滤器：把本表所有 key 的指纹记进位图。
+  // 位图大小按 key 数量伸缩（kBloomBitsPerKey bit/key），避免 key 很多时
+  // 位图被塞满导致误报率趋近 100%。
+  BloomFilter filter(kBloomBitsPerKey, sorted_kvs.size());
+  for (const KV& kv : sorted_kvs) {
+    filter.Add(kv.key);
+  }
+  uint64_t filter_offset = file.size();
+  const std::vector<uint8_t>& filter_data = filter.Data();
+  // filter block：[bits 4B][位图 bytes...]
+  // bits 必须显式落盘：读回时不能用 size*8 反推（字节数是向上取整的，
+  // 反推出来的取模范围与构建时不一致，会让所有哈希位置错位）。
+  AppendUint32(&file, filter.bits());
+  file.append(reinterpret_cast<const char*>(filter_data.data()),
+              filter_data.size());
+
+  // Footer：[magic 8B][index_offset 8B][filter_offset 8B][filter_size 4B]
+  // 共 28 字节。filter_offset 指向 filter block 起点（含 4B 的 bits 头）。
   file.append(kMagic, 8);
   AppendUint64(&file, index_offset);
+  AppendUint64(&file, filter_offset);
+  AppendUint32(&file, static_cast<uint32_t>(filter_data.size() + 4));
 
   // 最后才用 filename 打开文件写入
   FILE* f = std::fopen(filename.c_str(), "wb");
@@ -194,24 +213,82 @@ std::shared_ptr<SSTable> SSTable::Open(const std::string& filename) {
   auto table = std::make_shared<SSTable>();
   table->file_content_ = std::move(content);
 
-  // 3. 解析 Footer（末尾 16 字节）
-  const char* footer = table->file_content_.data() + size - 16;
-  if (memcmp(footer, kMagic, 8) != 0) {
-    return nullptr;  // 魔数不匹配，不是合法的 SSTable
+  // 3. 解析 Footer
+  //    新格式 28 字节：[magic 8B][index_offset 8B][filter_offset 8B][filter_size 4B]
+  //    老格式 16 字节：[magic 8B][index_offset 8B]（无 filter，退化为不查 filter）
+  //
+  //    判定顺序很重要：必须【先探新格式，再退回老格式】。
+  //    若先按老格式读 size-16 处，新格式文件在那里是 index_offset 的中间字节，
+  //    魔数校验会失败，导致整个文件被误判为非法。
+  const char* file_end = table->file_content_.data() + size;
+  const char* footer = nullptr;       // index block 的终点
+  uint64_t index_offset = 0;
+  uint64_t filter_offset = 0;
+  uint32_t filter_size = 0;
+  bool is_new_format = false;
+
+  // 3a. 先尝试新格式（末尾 28 字节处应有 magic，且 filter 区域必须自洽）
+  if (size >= 28) {
+    const char* cand = file_end - 28;
+    if (memcmp(cand, kMagic, 8) == 0) {
+      uint64_t cand_index = ReadUint64(cand + 8);
+      uint64_t cand_filter_off = ReadUint64(cand + 16);
+      uint32_t cand_filter_size = ReadUint32(cand + 24);
+      // 合法性：index 在数据区内、filter 紧跟 index 之后且不越过 footer
+      if (cand_index < static_cast<uint64_t>(size - 28) &&
+          cand_filter_off >= cand_index &&
+          cand_filter_off + cand_filter_size <=
+              static_cast<uint64_t>(size - 28)) {
+        is_new_format = true;
+        footer = cand;
+        index_offset = cand_index;
+        filter_offset = cand_filter_off;
+        filter_size = cand_filter_size;
+      }
+    }
   }
-  uint64_t index_offset = ReadUint64(footer + 8);
+
+  // 3b. 新格式不成立，退回老格式（末尾 16 字节处有 magic）
+  if (!is_new_format) {
+    const char* cand = file_end - 16;
+    if (memcmp(cand, kMagic, 8) != 0) {
+      return nullptr;  // 两种格式都不匹配，不是合法的 SSTable
+    }
+    footer = cand;
+    index_offset = ReadUint64(cand + 8);
+  }
 
   // 4. 解析 Index Block
+  //    布局：[data blocks][index block][filter block][footer]
+  //    所以 index 的终点是 filter_offset（新格式）或 footer（老格式）。
+  //    若仍按老格式用 footer 当终点，会把 filter 区域当 index 解析，读出垃圾长度。
   const char* idx_ptr = table->file_content_.data() + index_offset;
-  const char* idx_end = footer;  // index block 到 footer 为止
+  const char* idx_end = is_new_format
+                            ? table->file_content_.data() + filter_offset
+                            : footer;
   while (idx_ptr < idx_end) {
     uint32_t key_len = ReadUint32(idx_ptr);
+    // 越界保护：key_len 必须能落在 idx_end 之内，否则文件已损坏
+    if (idx_ptr + 4 + key_len + 8 > idx_end) {
+      return nullptr;
+    }
     idx_ptr += 4;
     std::string last_key(idx_ptr, key_len);
     idx_ptr += key_len;
     uint64_t offset = ReadUint64(idx_ptr);
     idx_ptr += 8;
     table->index_.push_back({last_key, static_cast<size_t>(offset)});
+  }
+
+  // 4b. 解析 Filter Block（老格式文件跳过，has_filter_ 保持 false）
+  //     布局：[bits 4B][位图 bytes...]，filter_size 含 4B 头
+  if (filter_size > 4) {
+    const char* fp = table->file_content_.data() + filter_offset;
+    uint32_t bits = ReadUint32(fp);
+    table->filter_ = BloomFilter::FromData(
+        kBloomBitsPerKey, bits,
+        reinterpret_cast<const uint8_t*>(fp + 4), filter_size - 4);
+    table->has_filter_ = true;
   }
 
   // 5. 解码所有 Data Block
@@ -303,6 +380,15 @@ bool SSTable::Get(const Slice& key, std::string* value) const {
 
 bool SSTable::Get(const Slice& key, std::string* value, uint64_t* seq,
                   bool* is_delete) const {
+  // 0. 先查布隆过滤器：filter 说「一定没有」就直接返回 false，
+  //    省掉后续的二分定位 + 块内线性扫描（读放大的主要来源）。
+  //    布隆过滤器没有假阴性：filter 说不存在，就一定不存在，可安全跳过。
+  //    假阳性（filter 说可能有、实际没有）只会多走一次正常查找，不影响正确性。
+  //    老格式文件没有 filter（has_filter_ == false），跳过这一步。
+  if (has_filter_ && !filter_.MayContain(key)) {
+    return false;
+  }
+
   // 二分定位到第一个 last_key >= key 的块
   auto it = std::lower_bound(
       index_.begin(), index_.end(), key,

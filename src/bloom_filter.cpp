@@ -55,11 +55,31 @@ uint32_t Hash32(const char* data, size_t n, uint32_t seed) {
 }
 }  // namespace
 
-BloomFilter::BloomFilter(int bits_per_key) {
-  k_ = static_cast<int>(bits_per_key * 0.69);  
-  k_ = std::min(30, std::max(1, k_));          
-  bits_ = bits_per_key * 1024;
-  bytes_.resize((bits_ + 7) / 8,0);
+BloomFilter::BloomFilter(int bits_per_key, size_t key_count)
+    : bits_per_key_(bits_per_key) {
+  k_ = static_cast<int>(bits_per_key * 0.69);
+  k_ = std::min(30, std::max(1, k_));
+  // 位图 bit 数 = bits_per_key * key_count，随 key 数量伸缩。
+  // 至少 64 bit：避免 key 极少时位图太矮、几次哈希就把所有位置 1。
+  uint64_t total_bits = static_cast<uint64_t>(bits_per_key) *
+                        static_cast<uint64_t>(std::max<size_t>(key_count, 1));
+  total_bits = std::max<uint64_t>(total_bits, 64);
+  // 上限保护：避免 key_count 异常巨大时溢出 uint32_t（bits_ 是 uint32_t）
+  bits_ = static_cast<uint32_t>(std::min<uint64_t>(total_bits, 0x7fffffffULL));
+  bytes_.resize((bits_ + 7) / 8, 0);
+}
+
+BloomFilter BloomFilter::FromData(int bits_per_key, uint32_t bits,
+                                  const uint8_t* data, size_t size) {
+  // 先用一个占位 key_count 构造出合法对象，再整体覆盖内部状态。
+  // 注意 bits_ 必须用传入值，不能用 size*8 反推：位图字节数是向上取整的，
+  // size*8 通常大于真实 bits_，取模范围不一致会让所有哈希位置错位。
+  BloomFilter bf(bits_per_key, 1);
+  bf.k_ = static_cast<int>(bits_per_key * 0.69);
+  bf.k_ = std::min(30, std::max(1, bf.k_));
+  bf.bits_ = bits;
+  bf.bytes_.assign(data, data + size);
+  return bf;
 }
 
 void BloomFilter::Add(const Slice& key) {

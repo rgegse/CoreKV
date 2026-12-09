@@ -8,6 +8,7 @@
 
 #include "corekv/slice.h"
 #include "corekv/status.h"
+#include "corekv/bloom_filter.h"
 
 namespace corekv {
 
@@ -22,6 +23,9 @@ class SSTable {
     uint64_t seq = 0;      // 版本号（越大越新，用于区分同 key 的新旧）
     bool is_delete = false; // 是否为删除墓碑
   };
+
+  // 每个 key 预留的布隆过滤器 bit 数（10 ≈ 误报率 1%）
+  static constexpr int kBloomBitsPerKey = 10;
 
   // 从一组「已排序」的 kv 构建 SSTable 文件
   static Status Build(const std::string& filename,
@@ -81,6 +85,11 @@ class SSTable {
   std::vector<Block> blocks_;                           // 解码后的所有块
   std::string first_key_;
   std::string last_key_;
+
+  // 布隆过滤器：记录本表所有 key 的指纹，用于快速排除「一定不含该 key」的查询。
+  // has_filter_ 为 false 时（老格式文件）退化为不查 filter，行为与接入前一致。
+  bool has_filter_ = false;
+  BloomFilter filter_{kBloomBitsPerKey, 1};
 };
 
 }  // namespace corekv
