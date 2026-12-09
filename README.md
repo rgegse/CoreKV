@@ -1,47 +1,85 @@
 # CoreKV
 
-基于 LSM-Tree 的键值存储引擎，C++17 实现，对标 LevelDB 的核心架构。这是一个教学向项目，用于理解一个 KV 数据库在 SQL 之下是如何存储、持久化与恢复的。
+一个基于 LSM-Tree 的键值存储引擎，C++17 实现，参考了 LevelDB 的核心架构。
 
-## 模块结构
+这是我边学边做的教学项目：目标是把 KV 数据库「写入 → 落盘 → 崩溃恢复」这条链路完整跑通，代码力求好读，不追求生产级的性能和健壮性。**不建议直接用于生产环境。**
+
+## 为什么做这个
+
+写 KV 数据库最难的不是「怎么存」，而是「崩溃之后怎么不丢、不坏」：
+
+- 内存里的数据掉电就没了 → WAL 预写日志
+- 磁盘文件越积越多 → SSTable 分层 + Compaction 合并
+- 同一个 key 有多个版本 → 全局递增的 seq + 墓碑（tombstone）
+- 进程被强杀后重启 → 重放 WAL + 读 Manifest 恢复
+
+CoreKV 把这些环节串成一条能跑通的链路，每个模块都小到可以单独读。
+
+## 整体架构
+
+```
+                写入                              读取
+                 │                                │
+                 ▼                                ▼
+        ┌─────────────────┐              ┌─────────────────┐
+        │     Engine      │              │     Engine      │
+        │  Put/Get/Delete │              │  Put/Get/Delete │
+        └───────┬─────────┘              └────────┬────────┘
+                │ 先写日志                         │ 先查内存
+        ┌───────▼─────────┐              ┌────────▼─────────┐
+        │      WAL        │              │  MemTable / 跳表 │
+        └───────┬─────────┘              └────────┬─────────┘
+                │                                 │ 未命中
+                │                        ┌────────▼─────────┐
+                │                        │  SSTable（L0/L1）│
+                │                        └────────┬─────────┘
+                │                                 │
+                └──────────► MemTable ◄───────────┘
+                          满了刷成 L0，L0 太多就合并到 L1
+```
+
+## 模块
 
 | 模块 | 作用 |
 |------|------|
-| Arena | 内存池分配器（bump allocation + 对齐 + 大块 fallback） |
+| Arena | 简单的分块内存池 |
 | SkipList | 跳表，MemTable 的底层有序结构 |
-| MemTable | 内存表，封装 SkipList，InternalKey 编码实现 key 覆盖 |
-| WAL | 预写日志（Write-Ahead Log），CRC32 校验，持久化 + 恢复 |
-| SSTable | 磁盘有序表，前缀压缩 + 重启点 + varint 编码 |
-| BloomFilter | 布隆过滤器，加速 key 是否存在的判定 |
-| CountMinSketch | Count-Min Sketch，频率统计（教学扩展） |
-| Manifest | 元数据清单，记录 SSTable 文件结构，追加写 + 回放 |
-| Compaction | 多路归并合并，同 key 去重（版本号大者胜出） |
-| Engine | 对外接口层，串起全部模块，提供 Put / Get / Delete |
+| MemTable | 内存表，封装 SkipList，用 seq 区分版本 |
+| WAL | 预写日志，带 CRC 校验，攒批落盘 + 恢复 |
+| SSTable | 磁盘有序表，前缀压缩 + 重启点 + varint |
+| BloomFilter | 布隆过滤器（教学扩展，暂未接入查询路径） |
+| CountMinSketch | 频率统计（教学扩展） |
+| Manifest | 元数据清单，记录 SSTable 结构，追加写 + 回放 |
+| Compaction | 多路归并，同 key 保留最新版本 |
+| Engine | 对外接口，串起上面所有模块 |
 
-## 核心设计
+## 读写路径
 
-- **写入流程**：`Put` → 先写 WAL（带版本号）→ 写 MemTable → 内存超阈值 flush 成 L0 的 SSTable → L0 文件数达阈值触发 Compaction 合并到 L1
-- **读取流程**：`Get` → 先查 MemTable → 遍历 SSTable 比较版本号取最新，命中即停
-- **版本号（seq）**：每次写分配一个全局递增的版本号，删除墓碑也带版本号，用于区分同 key 的新旧版本
-- **删除**：写 tombstone（墓碑），物理删除推迟到 Compaction
-- **持久化与恢复**：启动时重放 WAL 恢复未刷盘的数据，Manifest 自动 Recover SSTable 结构。注意：为提升写吞吐，WAL 采用攒批落盘，进程被强杀（如 `kill -9`）时最多丢失一个未刷盘的批次；正常退出时数据完整落盘
+```
+写入：Put/Delete → WAL → MemTable →（写满）切为 immutable → 后台刷成 L0 SSTable
+                                              →（L0 文件过多）合并到 L1
+读取：Get → MemTable → immutable → SSTable（按 seq 取最新版本；墓碑表示已删除）
+```
+
+删除不真的删数据，而是写一个带版本号的墓碑，物理删除推迟到 Compaction 时做。
+
+## 持久化与恢复
+
+启动时先重放 WAL，把还没刷盘的写入恢复到 MemTable，再读 Manifest 重建 SSTable 的文件列表。
+
+一个诚实的说明：WAL 为提升写吞吐采用攒批落盘（攒满 10 万条才写文件），强杀进程时最多可能丢失最后一批未刷盘的写入，正常退出时数据完整落盘。这是学习实现里对「写吞吐」和「崩溃安全」的简化取舍。
 
 ## 构建与测试
 
-依赖：CMake ≥ 3.16，支持 C++17 的编译器（g++ 9+ / MinGW / clang 均可）。
+依赖：CMake ≥ 3.16，支持 C++17 的编译器。
 
 ```bash
-# Linux / macOS
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j$(nproc)
-
-# 跑测试
 cd build && ctest --output-on-failure
-
-# 跑性能基准（10 万条）
-./corekv_bench ./bench_data 100000
 ```
 
-在 Windows + MinGW/MSYS2 下开发时，可改用：
+Windows + MinGW/MSYS2 下可以改用：
 
 ```bash
 mkdir build && cd build
@@ -50,20 +88,33 @@ mingw32-make corekv_test
 ./corekv_test.exe
 ```
 
-## 测试
+`benchmark/bench.cpp` 里有一个简单压测程序，结果仅供参考。
 
-42 个单元测试，覆盖所有模块，不依赖 gtest，使用极简自研测试框架（`tests/test_framework.h`）。
+## 网络服务（可选）
 
-## 性能基准
+`socket server/` 下是一个零第三方依赖的 HTTP 服务，手撸 socket + HTTP 解析，把引擎暴露成 SET / GET / DEL：
 
-完整数据与口径说明见 [benchmark/PERFORMANCE.md](benchmark/PERFORMANCE.md)。
+```bash
+g++ -std=c++17 -pthread -Iinclude \
+  "socket server/stsr.cpp" "socket server/main.cpp" \
+  build/libcorekv.a -o corekv_server
 
-10 万条实测吞吐（Linux）：
+./corekv_server    # 监听 8080
 
-| 场景 | 吞吐 |
-|------|------|
-| 顺序写 | 521,766 ops/s |
-| 随机写 | 301,982 ops/s |
-| 随机读 | 363,615 ops/s |
-| 覆盖写 | 247,304 ops/s |
+curl "http://localhost:8080/set?key=name&value=corekv"
+curl "http://localhost:8080/get?key=name"
+curl "http://localhost:8080/del?key=name"
+```
 
+## 还没做的
+
+- 高并发：目前一把大锁串行化读写
+- 事务 / MVCC：只有单 key 的 Put / Get / Delete
+- 大值分离、SSTable 压缩、按需读 block 和页缓存
+- 严格的 fsync 和 Compaction 原子提交
+
+这些是生产级 KV 数据库的标配，留作后续学习的方向。
+
+## License
+
+MIT
